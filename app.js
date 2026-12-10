@@ -16,7 +16,7 @@ const KEY = "blind-vote-v1";
 
 const $ = (id) => document.getElementById(id);
 let DATA = null;
-let S = null; // {v, sid, name, g, s, t0, pos, votes: [], skips: []}
+let S = null; // {v, sid, name, g, s, t0, build, pos, votes: [], skips: []}
 let steps = [];
 let seen = { l: false, r: false };
 let shownAt = 0;
@@ -128,6 +128,7 @@ function go() {
   const { it, left, right } = sides(steps[S.pos]);
   seen = { l: false, r: false };
   $("voteForm").reset();
+  if ($("skipBox")) $("skipBox").open = false; // (an index.html cached from before has none)
   $("voteErr").textContent = "";
   for (const c of [$("sl"), $("sr")]) {
     c.textContent = "还没看完";
@@ -158,15 +159,16 @@ function go() {
 }
 
 
-function finish(early) {
+function finish(early, stale) {
   setProgress();
   const left = steps.length - S.pos;
-  $("doneTitle").textContent = left > 0 ? "结果码（还没评完）" : "评完了，谢谢！";
-  $("code").value = resultCode(S, steps.length);
+  $("doneTitle").textContent = stale ? "上次的结果码" : left > 0 ? "结果码（还没评完）" : "评完了，谢谢！";
+  $("code").value = resultCode(S, S.n || steps.length);
   $("copied").textContent = "";
   $("doneSummary").textContent = `${S.name} · 第 ${S.g} 组 ${S.s} 号 · 已评 ${S.votes.length} 对` +
     (S.skips.length ? `，跳过 ${S.skips.length} 对` : "") + (left > 0 ? `，还剩 ${left} 对` : "");
   $("backBox").hidden = !(early && left > 0);
+  if ($("freshBox")) $("freshBox").hidden = !stale;
   show("done");
   window.scrollTo(0, 0);
 }
@@ -175,8 +177,9 @@ function start(name, g, s) {
   const id = new Uint8Array(6);
   crypto.getRandomValues(id);
   S = { v: 1, sid: [...id].map((b) => b.toString(16).padStart(2, "0")).join(""), name, g, s, t0: Date.now(),
-    pos: 0, votes: [], skips: [] };
+    build: DATA.build, pos: 0, votes: [], skips: [] };
   steps = plan(DATA.groups[g - 1].length, g, s);
+  S.n = steps.length;
   save();
   go();
 }
@@ -193,6 +196,7 @@ async function main() {
     return;
   }
   for (let g = 1; g <= DATA.groups.length; g++) $("group").append(new Option(`第 ${g} 组`, String(g)));
+  if ($("perGroup")) $("perGroup").textContent = String(plan(DATA.groups[0].length, 1, 1).length);
   for (let s = 1; s <= SEATS; s++) $("seat").append(new Option(`${s} 号`, String(s)));
 
   for (const [side, v] of [["l", $("vl")], ["r", $("vr")]]) {
@@ -224,7 +228,7 @@ async function main() {
   });
 
   $("skip").addEventListener("click", () => {
-    if (!S) return;
+    if (!S || Date.now() - shownAt < 1000) return; // a double click must not skip the next pair unseen
     const step = steps[S.pos];
     const { left, right } = sides(step);
     S.skips.push({ l: short(left), r: short(right), why: $("skipWhy").value, rep: step.rep });
@@ -234,6 +238,11 @@ async function main() {
   });
 
   $("finishEarly").addEventListener("click", () => finish(true));
+  if ($("fresh")) $("fresh").addEventListener("click", () => {
+    if (!confirm("结果码已经发出去了吗？清掉以后就找不回来了。")) return;
+    clearSaved();
+    location.reload();
+  });
   $("back").addEventListener("click", go);
   $("copy").addEventListener("click", async () => {
     const code = $("code").value;
@@ -249,13 +258,23 @@ async function main() {
   });
 
   const old = loadSaved();
-  if (old && old.v === 1 && DATA.groups[old.g - 1]) {
+  const stale = old && old.v === 1 && old.build !== DATA.build;
+  if (old && old.v === 1 && (stale || DATA.groups[old.g - 1])) {
     S = old;
-    steps = plan(DATA.groups[S.g - 1].length, S.g, S.s);
-    $("resumeText").textContent = `上次的进度：${S.name}，第 ${S.g} 组 ${S.s} 号，已评 ${S.votes.length + S.skips.length}/${steps.length} 对。`;
+    if (stale) {
+      // the site was rebuilt since: the saved progress belongs to other groups or sides, so it is sent as it is
+      steps = new Array(S.pos);
+      $("resumeText").textContent = `题目已经更新。上次的进度（${S.name}，第 ${S.g} 组 ${S.s} 号，已评 ${S.pos} 对）` +
+        "请先生成结果码发给负责人，再清掉重新开始。";
+      $("resumeGo").textContent = "生成上次的结果码";
+      $("resumeGo").addEventListener("click", () => finish(false, true));
+    } else {
+      steps = plan(DATA.groups[S.g - 1].length, S.g, S.s);
+      $("resumeText").textContent = `上次的进度：${S.name}，第 ${S.g} 组 ${S.s} 号，已评 ${S.votes.length + S.skips.length}/${steps.length} 对。`;
+      $("resumeGo").addEventListener("click", go);
+    }
     $("resumeBox").hidden = false;
     $("joinForm").hidden = true;
-    $("resumeGo").addEventListener("click", go);
     $("restart").addEventListener("click", () => {
       if (!confirm("清掉上次的进度重新开始？没发出去的结果会丢失。")) return;
       clearSaved();
